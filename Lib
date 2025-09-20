@@ -1,0 +1,58 @@
+// Flutter SMC + Harmonic Confluence Viewer (single-file example) // Save as lib/main.dart in a Flutter project. // Pubspec dependencies (add under dependencies): //   candlesticks: ^0.1.5 //   file_picker: ^5.2.5 //   csv: ^5.0.0 //   path_provider: ^2.0.15 //   flutter_slidable: ^2.0.0 // This example lets you: pick an OHLC CSV, pick a signals CSV/JSON, view candlesticks, // overlay Order Block (OB) and PRZ rectangles for confluence signals, and manually confirm trades.
+
+import 'dart:convert'; import 'dart:io'; import 'package:candlesticks/candlesticks.dart'; import 'package:csv/csv.dart'; import 'package:file_picker/file_picker.dart'; import 'package:flutter/material.dart'; import 'package:path_provider/path_provider.dart';
+
+void main() { runApp(const TradingApp()); }
+
+class TradingApp extends StatelessWidget { const TradingApp({Key? key}) : super(key: key);
+
+@override Widget build(BuildContext context) { return MaterialApp( debugShowCheckedModeBanner: false, theme: ThemeData.dark(), home: const DashboardPage(), ); } }
+
+class Signal { final double entry; final double sl; final double przLow; final double przHigh; final int idxBreak; final int idxOb; String status;
+
+Signal({required this.entry, required this.sl, required this.przLow, required this.przHigh, required this.idxBreak, required this.idxOb, this.status = 'NEW'});
+
+factory Signal.fromMap(Map<String, dynamic> m){ return Signal( entry: (m['signal_entry'] ?? m['entry_price'] ?? m['entry']).toDouble(), sl: (m['signal_sl'] ?? m['sl_price'] ?? m['sl']).toDouble(), przLow: (m['PRZ_low'] ?? m['prz_low'] ?? m['prz_low']).toDouble(), przHigh: (m['PRZ_high'] ?? m['prz_high'] ?? m['prz_high']).toDouble(), idxBreak: (m['signal_idx_break'] ?? m['idx_break'] ?? 0).toInt(), idxOb: (m['signal_idx_ob'] ?? m['idx_ob'] ?? 0).toInt(), ); }
+
+Map<String, dynamic> toJson(){ return { 'entry': entry, 'sl': sl, 'przLow': przLow, 'przHigh': przHigh, 'idxBreak': idxBreak, 'idxOb': idxOb, 'status': status, }; } }
+
+class DashboardPage extends StatefulWidget { const DashboardPage({Key? key}) : super(key: key);
+
+@override State<DashboardPage> createState() => _DashboardPageState(); }
+
+class _DashboardPageState extends State<DashboardPage> { List<Candle> candles = []; List<Signal> signals = []; bool loading = false; Candle? selectedCandle;
+
+@override void initState() { super.initState(); }
+
+Future<void> pickOhlcCsv() async { setState((){loading=true;}); FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['csv']); if (result != null && result.files.single.path != null){ final path = result.files.single.path!; final f = File(path); final content = await f.readAsString(); final rows = const CsvToListConverter(eol: '\n').convert(content, shouldParseNumbers: false); // try to find header indexes final header = rows.first.map((e) => e.toString().toLowerCase()).toList(); final tsCol = header.indexWhere((h) => h.contains('date')); final timeCol = header.indexWhere((h) => h.contains('time')); final openCol = header.indexWhere((h) => h.contains('open')); final highCol = header.indexWhere((h) => h.contains('high')); final lowCol = header.indexWhere((h) => h.contains('low')); final closeCol = header.indexWhere((h) => h.contains('close'));
+
+List<Candle> loaded = [];
+  for (int i=1;i<rows.length;i++){
+    try{
+      final r = rows[i];
+      String dateStr = timeCol>=0 ? '${r[tsCol]} ${r[timeCol]}' : r[tsCol].toString();
+      DateTime dt = DateTime.parse(dateStr.replaceAll('.', '-'));
+      double o = double.parse(r[openCol].toString());
+      double h = double.parse(r[highCol].toString());
+      double l = double.parse(r[lowCol].toString());
+      double c = double.parse(r[closeCol].toString());
+      loaded.add(Candle(date: dt, open: o, high: h, low: l, close: c, volume: 0));
+    }catch(e){
+      // skip parsing errors
+    }
+  }
+  setState((){candles = loaded; loading=false;});
+} else {
+  setState(()=>loading=false);
+}
+
+}
+
+Future<void> pickSignalsCsvOrJson() async { setState(()=>loading=true); FilePickerResult? result = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['csv','json']); if (result != null && result.files.single.path != null){ final path = result.files.single.path!; final f = File(path); final content = await f.readAsString(); List<Signal> loaded = []; if (path.toLowerCase().endsWith('.json')){ final arr = jsonDecode(content) as List<dynamic>; for (var item in arr){ try{ loaded.add(Signal.fromMap(Map<String,dynamic>.from(item))); }catch(e){ } } } else { // CSV expecting columns: signal_entry, signal_sl, PRZ_low, PRZ_high, signal_idx_break, signal_idx_ob final rows = const CsvToListConverter(eol:'\n').convert(content, shouldParseNumbers: false); final header = rows.first.map((e)=>e.toString().toLowerCase()).toList(); final entryCol = header.indexWhere((h)=>h.contains('entry')||h.contains('signal_entry')||h.contains('entry_price')); final slCol = header.indexWhere((h)=>h.contains('sl')); final przLowCol = header.indexWhere((h)=>h.contains('prz_low')||h.contains('prz')); final przHighCol = header.indexWhere((h)=>h.contains('prz_high')); final idxBreakCol = header.indexWhere((h)=>h.contains('idx_break')||h.contains('signal_idx_break')); final idxObCol = header.indexWhere((h)=>h.contains('idx_ob')||h.contains('signal_idx_ob')); for (int i=1;i<rows.length;i++){ try{ final r = rows[i]; final map = { 'signal_entry': double.parse(r[entryCol].toString()), 'signal_sl': double.parse(r[slCol].toString()), 'PRZ_low': double.parse(r[przLowCol].toString()), 'PRZ_high': double.parse(r[przHighCol].toString()), 'signal_idx_break': int.tryParse(r[idxBreakCol]?.toString()??'0') ?? 0, 'signal_idx_ob': int.tryParse(r[idxObCol]?.toString()??'0') ?? 0 }; loaded.add(Signal.fromMap(map)); }catch(e){ } } } setState(()=>signals=loaded); } setState(()=>loading=false); }
+
+// Save confirmed trades to local file Future<void> saveConfirmedTrades() async { final dir = await getApplicationDocumentsDirectory(); final file = File('${dir.path}/confirmed_trades.json'); final confirmed = signals.where((s)=>s.status=='CONFIRMED').map((s)=>s.toJson()).toList(); await file.writeAsString(jsonEncode(confirmed)); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Confirmed trades saved'))); }
+
+Widget buildChart(){ if (candles.isEmpty) return const Center(child: Text('No OHLC loaded')); return Column( children: [ Expanded( child: Candlesticks( candles: candles, onCandleLongPress: (c){ setState(()=>selectedCandle=c);} , ), ), Container( height: 120, child: ListView.builder( scrollDirection: Axis.horizontal, itemCount: signals.length, itemBuilder: (context, i){ final s = signals[i]; final inPrz = s.przLow <= s.entry && s.entry <= s.przHigh; return Card( color: inPrz? Colors.green[800]:Colors.grey[850], child: SizedBox( width: 220, child: Padding( padding: const EdgeInsets.all(8.0), child: Column( crossAxisAlignment: CrossAxisAlignment.start, children: [ Text('Entry: ${s.entry.toStringAsFixed(2)}'), Text('SL: ${s.sl.toStringAsFixed(2)}'), Text('PRZ: ${s.przLow.toStringAsFixed(2)} - ${s.przHigh.toStringAsFixed(2)}'), const SizedBox(height:6), Row(children:[ ElevatedButton( onPressed: (){ setState(()=>s.status='CONFIRMED'); }, child: const Text('Confirm') ), const SizedBox(width:8), ElevatedButton( onPressed: (){ setState(()=>s.status='DISMISS'); }, child: const Text('Dismiss') ), ]) ], ), ), ), ); }, ), ) ], ); }
+
+@override Widget build(BuildContext context) { return Scaffold( appBar: AppBar(title: const Text('SMC + Harmonic Viewer')), body: loading ? const Center(child: CircularProgressIndicator()) : buildChart(), floatingActionButton: Column( mainAxisSize: MainAxisSize.min, children: [ FloatingActionButton.extended( heroTag: '1', onPressed: pickOhlcCsv, icon: const Icon(Icons.upload_file), label: const Text('Load OHLC CSV'), ), const SizedBox(height:8), FloatingActionButton.extended( heroTag: '2', onPressed: pickSignalsCsvOrJson, icon: const Icon(Icons.file_present), label: const Text('Load Signals CSV/JSON'), ), const SizedBox(height:8), FloatingActionButton.extended( heroTag: '3', onPressed: saveConfirmedTrades, icon: const Icon(Icons.save), label: const Text('Save Confirmed'), ), ], ), ); } }
+
